@@ -2955,8 +2955,9 @@ const STATUTS={planifiee:"Planifiée",confirmee:"Confirmée",realisee:"Réalisé
 const GUEST_STATUTS=["À confirmer","Intéressé","Non intéressé","À intégrer","Membre"];
 
 /* ---- Version & notes de mise à jour ---- */
-const APP_VERSION="1.162.1";
+const APP_VERSION="1.162.2";
 const CHANGELOG=[
+  {v:"1.162.2",date:"7 décembre 2026",notes:{"Modifié":["Personne n'entre dans un groupe sans dossier de postulation : passer un invité en « Membre », le bouton « → membre » et l'ajout d'un membre à la main exigent une demande d'adhésion validée et envoyée au CRM national. Sinon, le CRM refuse et dit pourquoi."]}},
   {v:"1.162.1",date:"26 novembre 2026",notes:{"Modifié":["Mon groupe : un membre arrivé d'un autre groupe peut être rangé dans « Contrat signé · il reste le règlement »."]}},
   {v:"1.162.0",date:"26 novembre 2026",notes:{"Modifié":["Mon groupe → Membres : sous les membres, un bloc « Contrat signé · il reste le règlement » ; à droite, seulement les contrats en cours de signature"]}},
   {v:"1.161.0",date:"26 novembre 2026",notes:{"Modifié":["Mon groupe → Membres : à droite, les demandes d’adhésion en cours du groupe avec leur étape ; les métiers représentés et recherchés passent dans des volets sous la liste des membres"]}},
@@ -7590,8 +7591,21 @@ async function saveGuest(mid){
   const m=DB.reunions.find(x=>x.id===mid);m.guests=m.guests||[];m.guests.push(mapGuest(data));
   await okPuis();toast("Invité ajouté");meetingDetail(m,true);
 }
+/* v1.162.2 (règle JB du 07/12) : personne n'entre dans un groupe sans un dossier de postulation validé ET envoyé au CRM national.
+   Dossier = demande d'adhésion non archivée, au même mobile (9 chiffres) ou au même nom, avec un contrat national ou la saisie au national notée. */
+function dossierPostulation(nom,tel){
+  const k=invCle(nom),t=invTel9(tel);
+  const L=((window._DBvrai||DB).adhesions||[]).filter(a=>a.statut!=="rejetee"&&((t&&invTel9(a.data&&a.data.m_tel)===t)||(k.length>=6&&invCle(adhNom(a))===k)));
+  const env=L.find(a=>a.saisie_proteine_le||(a.national||{}).contrat_id);
+  return{dossier:env||L[0]||null,envoye:!!env};
+}
+function dossierRefus(nom,d){
+  return d.dossier?nom+" a une demande d'adhésion, mais elle n'est pas encore envoyée au CRM national : impossible de l'intégrer au groupe avant."
+    :"Impossible : "+nom+" n'a pas de dossier de postulation. Il faut une demande d'adhésion validée et envoyée au CRM national avant de l'intégrer à un groupe.";
+}
 async function setGuestStatut(mid,i,s){
   const gg=DB.reunions.find(x=>x.id===mid).guests[i];
+  if(s==="Membre"){const d=dossierPostulation(gg.nom,gg.tel);if(!d.envoye){toast(dossierRefus(gg.nom,d),"e");meetingDetail(DB.reunions.find(x=>x.id===mid),true);return}}
   const {error}=await sb.from("invites").update({statut:s}).eq("id",gg._id);
   if(error){toast(rlsMsg(error));return}
   gg.statut=s;toast("Statut : "+s);
@@ -7599,7 +7613,9 @@ async function setGuestStatut(mid,i,s){
 async function convertGuest(mid,i){
   const m=DB.reunions.find(x=>x.id===mid);const g=m.guests[i];
   const already=DB.membres.some(x=>x.clubId===m.clubId&&x.nom.toLowerCase()===g.nom.toLowerCase());
-  if(already){toast(g.nom+" est déjà membre de ce club");return}
+  if(already){toast(g.nom+" est déjà membre de ce groupe");return}
+  const dp=dossierPostulation(g.nom,g.tel);if(!dp.envoye){toast(dossierRefus(g.nom,dp),"e");return}
+  if(dp.dossier.membre_id){await sb.from("invites").update({statut:"Membre"}).eq("id",g._id);g.statut="Membre";toast(g.nom+" est déjà intégré par son dossier d'adhésion");meetingDetail(m,true);return}
   const nextNum=(DB.membres.filter(x=>x.clubId===m.clubId).reduce((a,b)=>Math.max(a,b.num||0),0))+1;
   const {data,error}=await sb.from("membres").insert({club_id:m.clubId,num:nextNum,nom:g.nom,commentaires:"Ancien invité"+(g.par?" (invité par "+g.par+")":"")}).select().single();
   if(error){toast(rlsMsg(error));return}
@@ -8177,6 +8193,7 @@ async function saveMembre(clubId,id){
     if(error){toast(rlsMsg(error));return}
     {const old=DB.membres.find(x=>x.id===id);Object.assign(old,mapMembre({id,created_at:old.createdAt,user_id:old.inscrit?"x":null,infos:old.infos,animateur_id:old.animId,relance_renouv_le:old.relanceRenouvLe,...row}),{vuLe:old.vuLe});}toast("Membre mis à jour");
   }else{
+    {const dp=dossierPostulation(nom,"");if(!dp.envoye){toast(dossierRefus(nom,dp),"e");return}}
     const nextNum=(DB.membres.filter(x=>x.clubId===clubId).reduce((a,b)=>Math.max(a,b.num||0),0))+1;
     const {data,error}=await sb.from("membres").insert({...row,num:nextNum}).select().single();
     if(error){toast(rlsMsg(error));return}

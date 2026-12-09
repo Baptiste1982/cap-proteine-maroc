@@ -2955,8 +2955,9 @@ const STATUTS={planifiee:"Planifiée",confirmee:"Confirmée",realisee:"Réalisé
 const GUEST_STATUTS=["À confirmer","Intéressé","Non intéressé","À intégrer","Membre"];
 
 /* ---- Version & notes de mise à jour ---- */
-const APP_VERSION="1.162.2";
+const APP_VERSION="1.163.0";
 const CHANGELOG=[
+  {v:"1.163.0",date:"9 décembre 2026",notes:{"Modifié":["Une demande traitée sur un appareil (intégrée, envoyée au national, signée, archivée) est annoncée « déjà fait » sur les autres dans la minute, et l'écran se met à jour : plus de bouton d'envoi reproposé."]}},
   {v:"1.162.2",date:"7 décembre 2026",notes:{"Modifié":["Personne n'entre dans un groupe sans dossier de postulation : passer un invité en « Membre », le bouton « → membre » et l'ajout d'un membre à la main exigent une demande d'adhésion validée et envoyée au CRM national. Sinon, le CRM refuse et dit pourquoi."]}},
   {v:"1.162.1",date:"26 novembre 2026",notes:{"Modifié":["Mon groupe : un membre arrivé d'un autre groupe peut être rangé dans « Contrat signé · il reste le règlement »."]}},
   {v:"1.162.0",date:"26 novembre 2026",notes:{"Modifié":["Mon groupe → Membres : sous les membres, un bloc « Contrat signé · il reste le règlement » ; à droite, seulement les contrats en cours de signature"]}},
@@ -8371,7 +8372,15 @@ const ADH_CHAMPS=[["Entreprise",[["metier","Métier"],["metier_precis","Spécial
   ["Signataire",[["s_prenom","Prénom"],["s_nom","Nom"],["s_fonction","Fonction"],["s_email","Email"],["s_tel","Mobile"]]],
   ["Règlement",[["reg_mode","Mode"],["reg_fois","Versements"],["commentaires","Commentaires"]]],
   ["Facturation",[["f_entreprise","Entreprise"],["f_adresse","Adresse"],["f_cpville","CP / Ville"]]]];
+function adhSig(a){const n=a.national||{};return [a.statut,a.membre_id||"",a.ref||"",a.archivee_le||"",a.saisie_proteine_le||"",n.contrat_id||"",n.statut||"",n.signe_le||"",(n.reglement||{}).etat||""].join("|")}
+function adhFaitTxt(o,a){const n=a.national||{},p=o.national||{},t=[];
+  if(a.statut==="rejetee"&&o.statut!=="rejetee")return "Demande archivée";
+  if(a.membre_id&&!o.membre_id)t.push("intégrée dans "+String(adhGroupe(a)).replace(/^CAP\s+/,""));
+  if(n.contrat_id&&!p.contrat_id)t.push("envoyée au national, contrat n° "+n.contrat_id);
+  if(n.signe_le&&!p.signe_le)t.push("contrat signé");
+  return t.length?t.join(" · ").replace(/^./,c=>c.toUpperCase()):""}
 function adhDetail(id){
+  window._adhVue=id;
   const a=(DB.adhesions||[]).find(x=>x.id===id);if(!a)return;const d={...a.data};
   if(d.sig_same){d.s_prenom="(le membre)";}
   if(d.fac_same){d.f_entreprise="(l'entreprise)";}
@@ -8565,6 +8574,10 @@ async function adhNational(id){
   const a=(DB.adhesions||[]).find(x=>x.id===id);if(!a)return;
   if(!natAdhPeut()){toast("Tu es en lecture seule : l'envoi au CRM national n'est pas ouvert","w");return}
   if(SESSION.role!=="superadmin"&&!natComptePret()){toast("Branche d'abord ton compte du CRM national","w");if(SESSION.animId){window._ncAccueil=1;openCompteNat(SESSION.animId)}return}
+  /* v1.163 : relire la demande avant d'envoyer ; si elle est partie depuis un autre appareil, le dire au lieu de reproposer l'envoi. */
+  try{const {data:frais}=await sb.from("adhesions").select("*").eq("id",id).single();
+    if(frais){const i=DB.adhesions.findIndex(x=>x.id===id),dj=(frais.national||{}).contrat_id&&!(a.national||{}).contrat_id;if(i>=0)DB.adhesions[i]=frais;
+      if(dj){toast("Déjà envoyée au national : contrat n° "+frais.national.contrat_id,"s");adhDetail(id);return}}}catch(e){}
   const sc=document.getElementById("sheet-content");
   sc.innerHTML=`${ficheHead({ini:"→",title:"Envoi au CRM national",sub:esc(a.data.ent_nom||adhNom(a))})}<p class="nat-v">Connexion au CRM national et vérification, sans rien y écrire…</p>`;
   if(!await natSessionOk(sc,id))return;
@@ -10691,8 +10704,17 @@ async function adhRafraichir(){
     const {data,error}=await sb.from("adhesions").select("*").order("created_at",{ascending:false});
     if(error||!data)return;
     const avant=new Set((DB.adhesions||[]).map(a=>a.id)),nouv=data.filter(a=>!avant.has(a.id)&&a.statut==="recue");
-    const change=data.length!==(DB.adhesions||[]).length||data.some(a=>{const o=(DB.adhesions||[]).find(x=>x.id===a.id);return !o||o.statut!==a.statut||o.membre_id!==a.membre_id});
+    /* v1.163 : une demande traitée sur un autre appareil (intégrée, envoyée au national, signée, archivée) est dite « déjà faite » ici, et l'écran suit. */
+    const anc=new Map((DB.adhesions||[]).map(a=>[a.id,a])),modifs=data.filter(a=>{const o=anc.get(a.id);return o&&adhSig(o)!==adhSig(a)});
+    const change=data.length!==anc.size||modifs.length>0||data.some(a=>!anc.has(a.id));
     DB.adhesions=data;
+    if(modifs.some(a=>a.membre_id!==anc.get(a.id).membre_id)){try{const mm=await sb.from("membres").select("*");
+      if(!mm.error){const vu=new Map([...(DB.membres||[]),...(DB.candidats||[])].map(m=>[m.id,m.vuLe]));DB.membres=(mm.data||[]).map(r=>{const m=mapMembre(r);m.vuLe=vu.get(m.id)||null;return m});DB.candidats=[];mbsRepartir()}}catch(e){}}
+    const faits=modifs.map(a=>[a,adhFaitTxt(anc.get(a.id),a)]).filter(x=>x[1]);
+    if(faits.length>2)annonce("✅",faits.length+" demandes déjà traitées","Sur un autre appareil ou par un collègue",()=>openDemandes());
+    else faits.forEach(x=>annonce("✅","Déjà fait · "+adhNom(x[0]),x[1],()=>adhDetail(x[0].id)));
+    {const sh=document.getElementById("sheet"),sc=document.getElementById("sheet-content"),el=document.activeElement,saisie=el&&/INPUT|TEXTAREA|SELECT/.test(el.tagName);
+      if(window._adhVue&&sh&&sh.classList.contains("open")&&sc&&sc.querySelector(".adh-grp")&&modifs.some(a=>a.id===window._adhVue)&&!saisie)adhDetail(window._adhVue)}
     if(nouv.length>1)annonce("📥",nouv.length+" nouvelles demandes d'adhésion","Touche pour les voir",()=>openDemandes());
     else if(nouv.length)annonce("📥","Nouvelle demande d'adhésion",adhNom(nouv[0])+(nouv[0].data&&nouv[0].data.ent_nom?" · "+nouv[0].data.ent_nom:""),()=>adhDetail(nouv[0].id));
     if(change){const sh=document.getElementById("sheet");if(!(sh&&sh.classList.contains("open")&&!isRail()))render();else demBadge()}

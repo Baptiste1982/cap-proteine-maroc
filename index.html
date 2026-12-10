@@ -2955,8 +2955,9 @@ const STATUTS={planifiee:"Planifiée",confirmee:"Confirmée",realisee:"Réalisé
 const GUEST_STATUTS=["À confirmer","Intéressé","Non intéressé","À intégrer","Membre"];
 
 /* ---- Version & notes de mise à jour ---- */
-const APP_VERSION="1.163.0";
+const APP_VERSION="1.164.0";
 const CHANGELOG=[
+  {v:"1.164.0",date:"10 décembre 2026",notes:{"Nouveau":["Demande d'adhésion : bouton « Corriger une information » pour rectifier un prénom, un nom, un mobile ou une adresse mal saisis avant l'envoi au national."]}},
   {v:"1.163.0",date:"9 décembre 2026",notes:{"Modifié":["Une demande traitée sur un appareil (intégrée, envoyée au national, signée, archivée) est annoncée « déjà fait » sur les autres dans la minute, et l'écran se met à jour : plus de bouton d'envoi reproposé."]}},
   {v:"1.162.2",date:"7 décembre 2026",notes:{"Modifié":["Personne n'entre dans un groupe sans dossier de postulation : passer un invité en « Membre », le bouton « → membre » et l'ajout d'un membre à la main exigent une demande d'adhésion validée et envoyée au CRM national. Sinon, le CRM refuse et dit pourquoi."]}},
   {v:"1.162.1",date:"26 novembre 2026",notes:{"Modifié":["Mon groupe : un membre arrivé d'un autre groupe peut être rangé dans « Contrat signé · il reste le règlement »."]}},
@@ -8372,6 +8373,29 @@ const ADH_CHAMPS=[["Entreprise",[["metier","Métier"],["metier_precis","Spécial
   ["Signataire",[["s_prenom","Prénom"],["s_nom","Nom"],["s_fonction","Fonction"],["s_email","Email"],["s_tel","Mobile"]]],
   ["Règlement",[["reg_mode","Mode"],["reg_fois","Versements"],["commentaires","Commentaires"]]],
   ["Facturation",[["f_entreprise","Entreprise"],["f_adresse","Adresse"],["f_cpville","CP / Ville"]]]];
+/* v1.164 : corriger ce que la personne a mal saisi (prénom avec des espaces, faute dans le nom, mobile…) avant l'envoi au national.
+   Les champs à liste officielle (métier, catégorie, civilité, règlement) et la date de naissance ne se corrigent pas ici. */
+const ADH_FIGES=["metier","ent_categorie","m_civilite","m_dirigeant","reg_mode","reg_fois","m_naissance"];
+function adhCorriger(id){const a=(DB.adhesions||[]).find(x=>x.id===id);if(!a)return;const d=a.data||{};window._adhVue=null;
+  document.getElementById("sheet-content").innerHTML=`${ficheHead({ini:"✏",title:"Corriger la demande",sub:esc(adhNom(a))})}
+    <p class="fh-note">Corrige ce qui a été mal saisi. C'est cette version qui part au CRM national. Le PDF d'origine garde ce que la personne a écrit.</p>
+    ${ADH_CHAMPS.map(([t,ch])=>{const l=ch.filter(([k])=>!ADH_FIGES.includes(k));return l.length?`${secHead(esc(t))}${l.map(([k,lib])=>`<div class="field"><label>${esc(lib)}</label>${k==="commentaires"||k==="ent_activite"?`<textarea data-adhc="${k}" rows="2">${esc(d[k]||"")}</textarea>`:`<input data-adhc="${k}" value="${esc(d[k]||"")}">`}</div>`).join("")}`:""}).join("")}
+    <div class="sheet-actions"><button class="btn" id="adhc-ok" onclick="adhCorrigerOk('${id}',this)">Enregistrer les corrections</button><button class="btn ghost" onclick="adhDetail('${id}')">Annuler</button></div>`;
+  if(!document.getElementById("sheet").classList.contains("open"))ficheOpen()}
+async function adhCorrigerOk(id,btn){const a=(DB.adhesions||[]).find(x=>x.id===id);if(!a)return;const d={...(a.data||{})},ch=[];
+  document.querySelectorAll("#sheet-content [data-adhc]").forEach(el=>{const k=el.dataset.adhc,v=el.value.replace(/\s+/g," ").trim(),o=String(d[k]||"");if(v!==o){ch.push(k);if(v)d[k]=v;else delete d[k]}});
+  if(!ch.length){adhDetail(id);return}
+  if(!String(d.m_nom||"").trim()||!String(d.m_prenom||"").trim()){toast("Le prénom et le nom ne peuvent pas rester vides","w");return}
+  if(btn)btn.disabled=true;
+  const lib=k=>{for(const [,l] of ADH_CHAMPS)for(const [kk,ll] of l)if(kk===k)return ll;return k};
+  const note=(a.notes?a.notes+"\n":"")+"["+new Date().toLocaleDateString("fr-FR")+"] Corrigé par "+(SESSION.nom||"")+" : "+ch.map(lib).join(", ");
+  const {error}=await sb.from("adhesions").update({data:d,notes:note}).eq("id",id);
+  if(error){if(btn)btn.disabled=false;toast(rlsMsg(error),"e");return}
+  a.data=d;a.notes=note;
+  const mb=a.membre_id&&DB.membres.find(m=>m.id===a.membre_id);
+  if(mb){const nom=((d.m_prenom||"")+" "+(d.m_nom||"")).trim(),inf={...(mb.infos||{})};ch.forEach(k=>{if(d[k])inf[k]=d[k];else delete inf[k]});
+    const up=await sb.from("membres").update({infos:inf,nom}).eq("id",mb.id);if(!up.error){mb.infos=inf;mb.nom=nom}}
+  toast("Demande corrigée","s");adhDetail(id);render()}
 function adhSig(a){const n=a.national||{};return [a.statut,a.membre_id||"",a.ref||"",a.archivee_le||"",a.saisie_proteine_le||"",n.contrat_id||"",n.statut||"",n.signe_le||"",(n.reglement||{}).etat||""].join("|")}
 function adhFaitTxt(o,a){const n=a.national||{},p=o.national||{},t=[];
   if(a.statut==="rejetee"&&o.statut!=="rejetee")return "Demande archivée";
@@ -8401,6 +8425,7 @@ function adhDetail(id){
     <div class="drow" style="margin-top:10px"><div class="tx"><div class="k">CRM national Protéine</div><div class="v">${a.saisie_proteine_le?"Saisie faite le "+adhDate(a.saisie_proteine_le):"Pas encore saisie"}</div></div>${peut?`<a href="#" onclick="adhSaisie('${a.id}',${!a.saisie_proteine_le});return false">${a.saisie_proteine_le?"Annuler":"Marquer saisie"}</a>`:""}</div>
     ${SESSION.role==="superadmin"&&a.statut!=="rejetee"?adhNationalBloc(a):""}
     ${mb?mbEspaceHTML(mb,mbInfos(mb),peut):a.statut!=="rejetee"?`${secHead("Espace membre")}<p class="fh-note">L'accès à l'espace membre (annuaire et messages) s'ouvre dès l'intégration dans un groupe, avec le mobile de cette demande${a.data.m_tel?" ("+esc(telAff(a.data.m_tel))+")":""}.</p>`:""}
+    ${peut&&a.statut!=="rejetee"&&!SESSION._voir?`<button class="btn ghost mini" id="adh-corr" style="margin-top:12px" onclick="adhCorriger('${a.id}')">✏️ Corriger une information</button>`:""}
     ${blocs}
     ${a.statut==="rejetee"?`<div class="adh-arch"><b>🗄 Candidature archivée${a.archivee_le?" le "+esc(adhDate(a.archivee_le)):""}</b><span>${a.archive_motif?"Motif : "+esc(a.archive_motif):"Aucun motif indiqué"}</span></div>`:""}
     ${peut&&a.statut!=="integree"&&a.statut!=="rejetee"?`<div style="font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;color:var(--crimson-txt,var(--crimson));margin:18px 0 8px">Intégrer comme membre</div>
@@ -10753,7 +10778,7 @@ async function adhTamponner(blob,a){
    ============================================================ */
 let _fil=[],_filClicFiche=false,_filPage=[],_filMenu=false,_filPageRejeu=false;
 document.addEventListener("click",e=>{const t=e.target&&e.target.closest?e.target:null;_filClicFiche=!!(t&&t.closest("#sheet"));_filMenu=!!(t&&t.closest("#nav,.np"))},true);
-const FIL_FICHES=["openCarnetNat","evtInviter","openVerifNat","etpOuvrir","openSignes","openJournal","evtOuvrir","evtForm","openCalPdf","clubPauseForm","openAgendaAbo","openCentre","openReunionsReseau","openCoffreNat","openBilanEnvoi","openCompteNat","openPointage","openOutils","openAnnuaire","mbNommer","openRegions","regionForm","ficheBase","groupePage","annResFiche","presOuvrir","openLot","openRemercier","natInvWa","mbAccesFiche","accDonner","adhChangerGroupe","openArchivesAdh","adhArchiverForm","openEmbarquer","openPlanSerie","openCR","changerJour","openRythme","openClub","memberSheet","openMeeting","openLieu","openAnim","openCarte","dashDrill","adhDetail","openBilan","openZones","openLancements","openAdhesions","clubForm","openQuiConnecte","openAccounts","accountEdit","accountForm","openParametres","openAide","openNotifs","openChangelog","openRendement","openMyPassword","openRapport","openClasseur"];
+const FIL_FICHES=["adhCorriger","openCarnetNat","evtInviter","openVerifNat","etpOuvrir","openSignes","openJournal","evtOuvrir","evtForm","openCalPdf","clubPauseForm","openAgendaAbo","openCentre","openReunionsReseau","openCoffreNat","openBilanEnvoi","openCompteNat","openPointage","openOutils","openAnnuaire","mbNommer","openRegions","regionForm","ficheBase","groupePage","annResFiche","presOuvrir","openLot","openRemercier","natInvWa","mbAccesFiche","accDonner","adhChangerGroupe","openArchivesAdh","adhArchiverForm","openEmbarquer","openPlanSerie","openCR","changerJour","openRythme","openClub","memberSheet","openMeeting","openLieu","openAnim","openCarte","dashDrill","adhDetail","openBilan","openZones","openLancements","openAdhesions","clubForm","openQuiConnecte","openAccounts","accountEdit","accountForm","openParametres","openAide","openNotifs","openChangelog","openRendement","openMyPassword","openRapport","openClasseur"];
 function filTitreCourant(){const h=document.querySelector("#sheet-content h3");return h?h.textContent.replace(/\s+\d+\s*$/,"").replace(/\s*\(\d+\)\s*$/,"").trim():""}
 function filNoter(n,a){
   const w=document.getElementById("sheet"),ouverte=w&&w.classList.contains("open");

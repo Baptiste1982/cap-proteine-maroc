@@ -2955,8 +2955,9 @@ const STATUTS={planifiee:"Planifiée",confirmee:"Confirmée",realisee:"Réalisé
 const GUEST_STATUTS=["À confirmer","Intéressé","Non intéressé","À intégrer","Membre"];
 
 /* ---- Version & notes de mise à jour ---- */
-const APP_VERSION="1.164.0";
+const APP_VERSION="1.165.0";
 const CHANGELOG=[
+  {v:"1.165.0",date:"10 décembre 2026",notes:{"Modifié":["Envoi au CRM national : une demande en cours d'envoi sur un appareil ne peut plus être envoyée depuis un autre. Une fois le contrat parti, le renvoi est bloqué partout jusqu'à la réponse du national (signature)."]}},
   {v:"1.164.0",date:"10 décembre 2026",notes:{"Nouveau":["Demande d'adhésion : bouton « Corriger une information » pour rectifier un prénom, un nom, un mobile ou une adresse mal saisis avant l'envoi au national."]}},
   {v:"1.163.0",date:"9 décembre 2026",notes:{"Modifié":["Une demande traitée sur un appareil (intégrée, envoyée au national, signée, archivée) est annoncée « déjà fait » sur les autres dans la minute, et l'écran se met à jour : plus de bouton d'envoi reproposé."]}},
   {v:"1.162.2",date:"7 décembre 2026",notes:{"Modifié":["Personne n'entre dans un groupe sans dossier de postulation : passer un invité en « Membre », le bouton « → membre » et l'ajout d'un membre à la main exigent une demande d'adhésion validée et envoyée au CRM national. Sinon, le CRM refuse et dit pourquoi."]}},
@@ -8396,7 +8397,7 @@ async function adhCorrigerOk(id,btn){const a=(DB.adhesions||[]).find(x=>x.id===i
   if(mb){const nom=((d.m_prenom||"")+" "+(d.m_nom||"")).trim(),inf={...(mb.infos||{})};ch.forEach(k=>{if(d[k])inf[k]=d[k];else delete inf[k]});
     const up=await sb.from("membres").update({infos:inf,nom}).eq("id",mb.id);if(!up.error){mb.infos=inf;mb.nom=nom}}
   toast("Demande corrigée","s");adhDetail(id);render()}
-function adhSig(a){const n=a.national||{};return [a.statut,a.membre_id||"",a.ref||"",a.archivee_le||"",a.saisie_proteine_le||"",n.contrat_id||"",n.statut||"",n.signe_le||"",(n.reglement||{}).etat||""].join("|")}
+function adhSig(a){const n=a.national||{};return [a.statut,a.membre_id||"",a.ref||"",a.archivee_le||"",a.saisie_proteine_le||"",n.contrat_id||"",n.statut||"",n.signe_le||"",(n.reglement||{}).etat||"",n.absent_le||"",(natVerrouActif(a)||{}).le||""].join("|")}
 function adhFaitTxt(o,a){const n=a.national||{},p=o.national||{},t=[];
   if(a.statut==="rejetee"&&o.statut!=="rejetee")return "Demande archivée";
   if(a.membre_id&&!o.membre_id)t.push("intégrée dans "+String(adhGroupe(a)).replace(/^CAP\s+/,""));
@@ -8575,6 +8576,21 @@ async function adhPdf(id){
 const NAT_STATUTS={contrat_genere:"Contrat généré",contrat_papier:"Contrat papier prêt à signer",yousign_envoye:"Yousign envoyé au membre, en attente de sa signature"};
 /* v1.108 : l'envoi des adhésions au national est réservé au super admin et à la direction nationale (chacun avec son compte). */
 function natAdhPeut(){return !!(SESSION&&!SESSION._voir&&SESSION.role!=="visiteur")}
+/* v1.165 : un seul envoi au national à la fois. Verrou en base pendant l'envoi (10 minutes au plus, RPC cap_adhesion_envoi_verrou),
+   puis renvoi bloqué sur tous les appareils tant que le national n'a pas répondu (signature, ou contrat introuvable). */
+function natAppareil(){let k="";try{k=localStorage.getItem("cap-appareil")||""}catch(e){}if(k.length<6){k=(crypto.randomUUID?crypto.randomUUID():String(Date.now())+Math.random().toString(36).slice(2)).replace(/-/g,"").slice(0,16);try{localStorage.setItem("cap-appareil",k)}catch(e){}window._capApp=window._capApp||k;k=window._capApp}return k}
+function natVerrouActif(a){const v=a&&a.envoi_verrou;if(!v||!v.le)return null;if(Date.now()-new Date(v.le).getTime()>6e5)return null;return v}
+function natEnvoiBloque(a){
+  const n=(a&&a.national)||{},v=natVerrouActif(a);
+  if(v&&v.appareil!==natAppareil())return {cas:"verrou",txt:"Envoi en cours depuis un autre appareil"+(v.nom?" ("+v.nom+")":"")+", lancé à "+new Date(v.le).toLocaleTimeString("fr-FR",{hour:"2-digit",minute:"2-digit"})+". Attends sa fin."};
+  if(n.contrat_id&&!n.signe_le&&!n.absent_le&&!(window._natDebloc||{})[a.id])return {cas:"attente",txt:"Contrat n° "+n.contrat_id+" déjà envoyé. Le renvoi est bloqué sur tous les appareils jusqu'à la réponse du national (signature)."};
+  return null;
+}
+function natDebloquer(id,btn){
+  if(!SESSION||SESSION.role!=="superadmin")return;
+  if(!btn.dataset.sur){btn.dataset.sur="1";btn.textContent="Confirmer : débloquer le renvoi";return}
+  (window._natDebloc=window._natDebloc||{})[id]=true;toast("Renvoi débloqué sur cet appareil, pour cette session","s");adhDetail(id);
+}
 function adhNationalBloc(a){
   const n=a.national||{},lien=n.url_contrat_papier||n.url_contrat;
   return `<div class="nat-box">
@@ -8587,7 +8603,7 @@ function adhNationalBloc(a){
     ${n.contrat_pdf?`<button class="btn" onclick="mbDocOuvrir('membres','${esc(n.contrat_pdf)}')">📄 Ouvrir le contrat à signer</button><div class="nat-v">Rangé dans le dossier du membre.</div>`:lien?`<button class="btn" onclick="adhRangerContrat('${a.id}')">📥 Ranger le contrat dans le dossier</button>`:""}
     ${n.identifiant?`<div class="nat-v">Accès à l'application Protéine du membre : <b>${esc(n.identifiant)}</b> · mot de passe <b>${esc(n.mot_de_passe||"")}</b></div>`:""}
     ${(n.etapes||[]).length?`<details class="nat-j"><summary>Journal de l'envoi${n.maj?" · "+esc(adhDate(n.maj)):""}</summary>${n.etapes.map(e=>`<div>${esc(e)}</div>`).join("")}</details>`:""}
-    ${natAdhPeut()?`<button class="btn ${n.contrat_id?"ghost":""}" id="nat-envoi" onclick="adhNational('${a.id}')">${n.contrat_id?"Renvoyer au national":"🚀 Envoyer au CRM national"}</button>`:""}
+    ${natAdhPeut()?(natEnvoiBloque(a)?`<div class="nat-v" id="nat-bloque">🔒 ${esc(natEnvoiBloque(a).txt)}</div>${natEnvoiBloque(a).cas==="attente"&&SESSION.role==="superadmin"?`<button class="btn ghost" id="nat-debloc" onclick="natDebloquer('${a.id}',this)">Débloquer le renvoi</button>`:""}`:`<button class="btn ${n.contrat_id?"ghost":""}" id="nat-envoi" onclick="adhNational('${a.id}')">${n.contrat_id?"Renvoyer au national":"🚀 Envoyer au CRM national"}</button>`):""}
   </div>`;
 }
 // Session fermée ailleurs (déconnexion sur un autre appareil) : le serveur la refuse alors que l'écran semble connecté.
@@ -8603,6 +8619,7 @@ async function adhNational(id){
   try{const {data:frais}=await sb.from("adhesions").select("*").eq("id",id).single();
     if(frais){const i=DB.adhesions.findIndex(x=>x.id===id),dj=(frais.national||{}).contrat_id&&!(a.national||{}).contrat_id;if(i>=0)DB.adhesions[i]=frais;
       if(dj){toast("Déjà envoyée au national : contrat n° "+frais.national.contrat_id,"s");adhDetail(id);return}}}catch(e){}
+  {const bl=natEnvoiBloque(DB.adhesions.find(x=>x.id===id));if(bl){toast(bl.txt,"w");adhDetail(id);return}}
   const sc=document.getElementById("sheet-content");
   sc.innerHTML=`${ficheHead({ini:"→",title:"Envoi au CRM national",sub:esc(a.data.ent_nom||adhNom(a))})}<p class="nat-v">Connexion au CRM national et vérification, sans rien y écrire…</p>`;
   if(!await natSessionOk(sc,id))return;
@@ -8635,8 +8652,16 @@ async function adhNationalEnvoyer(id){
   if(offre!=="Aucune"&&!just){toast("Justification requise pour une offre spéciale");return}
   const deb=v("nat-debut");if(!deb){toast("Date de début requise");return}
   b.disabled=true;b.textContent="Envoi en cours…";
+  const app=natAppareil();let pris=false;
+  try{const {data:vr,error:ve}=await sb.rpc("cap_adhesion_envoi_verrou",{p_id:id,p_action:"prendre",p_appareil:app,p_nom:SESSION.nom||null});
+    if(!ve&&vr&&vr.ok===false){const {data:fr}=await sb.from("adhesions").select("*").eq("id",id).single();if(fr){const i=DB.adhesions.findIndex(x=>x.id===id);if(i>=0)DB.adhesions[i]=fr}
+      toast("Envoi déjà en cours depuis un autre appareil"+(vr.nom?" ("+vr.nom+")":"")+" : rien n'est renvoyé","w");adhDetail(id);return}
+    pris=!ve}catch(e){}
+  {const {data:fr}=await sb.from("adhesions").select("national").eq("id",id).single();const a0=DB.adhesions.find(x=>x.id===id);
+    if(fr&&a0&&(fr.national||{}).contrat_id&&!(a0.national||{}).contrat_id){a0.national=fr.national;if(pris)sb.rpc("cap_adhesion_envoi_verrou",{p_id:id,p_action:"lacher",p_appareil:app}).then(()=>{},()=>{});toast("Déjà envoyée au national : contrat n° "+fr.national.contrat_id,"s");adhDetail(id);return}}
   const {data:r,error}=await sb.functions.invoke("national-adhesion",{body:{action:"envoyer",adhesion_id:id,options:{offre,justification:just,date_debut:deb.split("-").reverse().join("/"),signature:v("nat-sig")}}});
   const err=natErr(error?(await error.context?.json?.().catch(()=>null))?.error||error.message:(r?.ok?null:r?.error));
+  if(pris){try{await sb.rpc("cap_adhesion_envoi_verrou",{p_id:id,p_action:"lacher",p_appareil:app})}catch(e){}}
   const {data:row}=await sb.from("adhesions").select("*").eq("id",id).single();
   if(row){const i=DB.adhesions.findIndex(x=>x.id===id);if(i>=0)DB.adhesions[i]=row}
   toast(err?"Envoi interrompu : "+err:v("nat-sig")==="electronique"?"Envoyée au national : Yousign part au membre":"Envoyée au CRM national : contrat prêt",err?"e":"s");
